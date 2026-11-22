@@ -1,0 +1,22 @@
+{
+  "identities": [
+    {
+      "name": "localtest",
+      "credentials": [
+        { "accessKey": "localtest", "secretKey": "localtest-secret" }
+      ],
+      "actions": ["Admin", "Read", "List", "Tagging", "Write"]
+    },
+    {
+      "name": "backupwriter",
+      "credentials": [
+        { "accessKey": "backupwriter", "secretKey": "backupwriter-secret" }
+      ],
+      "actions": ["Write:localtest-backups"]
+    },
+    {
+      "name": "anonymous",
+      "actions": ["Read:potatoai-localtest"]
+    }
+  ]
+}

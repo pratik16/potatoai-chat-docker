@@ -1,0 +1,7 @@
+node_modules/
+test-results/
+playwright-report/
+blob-report/
+.cache/
+# Sessions global-setup saves for the seeded accounts (bearer tokens).
+.auth/

@@ -1,0 +1,195 @@
+# PotatoAIHub LOCAL TEST stack — layered on top of docker-compose.yml.
+#
+#   cd docker
+#   docker compose -p docker -f docker-compose.yml -f localtest/docker-compose.localtest.yml up -d
+#
+# Use the scripts in this folder (up.ps1 / down.ps1 / reset.ps1 / dev-up.ps1) instead
+# of typing that. Listing the files explicitly means docker-compose.override.yml (the
+# ~/.aws profile mount) is NOT loaded, so no real AWS credential is ever visible to
+# the PHP containers.
+#
+# Relative paths below resolve against docker/ (the first file's directory).
+#
+# Safety model:
+#   * app / queue / scheduler / websockets sit ONLY on potatoai_network, which is
+#     redefined here as an `internal: true` network: no route to the internet, no
+#     external DNS. A real OpenRouter / Gmail / S3 / Serper call cannot leave.
+#   * Services that must publish a port to the host also join localtest_public,
+#     and every published port is bound to 127.0.0.1 only.
+#   * APP_ENV=localtest makes Laravel load backend/.env.localtest (fake keys,
+#     fakeai, Mailhog, SeaweedFS). PHP-FPM sees it because the pool runs with
+#     clear_env = no (localtest/php/zz-localtest.conf).
+#   * APP_CONFIG_CACHE points at a container-local path, so a config cache built by
+#     the dev stack (bootstrap/cache/config.php, which holds REAL keys) is never
+#     read here, and one built here never leaks into dev.
+
+x-localtest-php-env: &localtest-php-env
+  APP_ENV: localtest
+  APP_CONFIG_CACHE: /tmp/laravel-localtest-config.php
+  # The dev override sets these; make sure nothing inherits them.
+  AWS_PROFILE: ""
+  AWS_SHARED_CREDENTIALS_FILE: /dev/null
+
+services:
+  # The dev frontend container (old Angular/React build on :4200) is not part of
+  # localtest. Use Vite on :3000 instead. A never-activated profile keeps it off.
+  frontend:
+    profiles: ["localtest-disabled"]
+
+  app:
+    environment: *localtest-php-env
+    volumes:
+      - ./localtest/php/zz-localtest.conf:/usr/local/etc/php-fpm.d/zz-localtest.conf:ro
+      - ./localtest:/localtest:ro
+    depends_on:
+      fakeai:
+        condition: service_healthy
+
+  queue:
+    environment: *localtest-php-env
+    volumes:
+      - ./localtest:/localtest:ro
+
+  scheduler:
+    environment: *localtest-php-env
+
+  websockets:
+    environment: *localtest-php-env
+    # Internal-only network: a published port could not be reached anyway.
+    # Nothing in the web or Android client uses Echo today.
+    ports: !reset []
+
+  nginx:
+    networks:
+      - potatoai_network
+      - localtest_public
+    ports: !override
+      - "127.0.0.1:8000:80"
+
+  postgres:
+    networks:
+      - potatoai_network
+      - localtest_public
+    ports: !override
+      - "127.0.0.1:5432:5432"
+
+  mongodb:
+    networks:
+      - potatoai_network
+      - localtest_public
+    ports: !override
+      - "127.0.0.1:27017:27017"
+
+  redis:
+    networks:
+      - potatoai_network
+      - localtest_public
+    ports: !override
+      - "127.0.0.1:6379:6379"
+
+  mailhog:
+    networks:
+      - potatoai_network
+      - localtest_public
+    ports: !override
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
+  pgadmin:
+    networks:
+      - potatoai_network
+      - localtest_public
+    ports: !override
+      - "127.0.0.1:8080:80"
+
+  mongo-express:
+    networks:
+      - potatoai_network
+      - localtest_public
+    ports: !override
+      - "127.0.0.1:8081:8081"
+
+  # ── Fake OpenAI/OpenRouter + Serper (stdlib Python, no pip) ────────────────
+  fakeai:
+    image: python:3.12-alpine
+    container_name: potatoai_fakeai
+    restart: unless-stopped
+    command: ["python", "-u", "/fakeai/server.py"]
+    volumes:
+      - ./localtest/fakeai:/fakeai:ro
+    networks:
+      - potatoai_network
+      - localtest_public
+    # Published to the host loopback only so tests can read GET /__calls.
+    ports:
+      - "127.0.0.1:8090:8090"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/__health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ── S3-compatible object store (SeaweedFS) ────────────────────────────────
+  # MinIO was the first choice, but its images are no longer pullable
+  # (minio/minio removed from Docker Hub, quay.io/minio requires auth).
+  # SeaweedFS is free, Apache-2.0, and speaks the S3 API the AWS SDK uses.
+  #   S3 API      http://127.0.0.1:9000   (in-network: http://seaweedfs:8333)
+  #   File browser http://127.0.0.1:9001/buckets/potatoai-localtest/
+  seaweedfs:
+    image: chrislusf/seaweedfs:3.97
+    container_name: potatoai_seaweedfs
+    restart: unless-stopped
+    command: >
+      server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json
+      -ip=seaweedfs -ip.bind=0.0.0.0 -volume.max=0
+    volumes:
+      - seaweedfs_data:/data
+      - ./localtest/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    networks:
+      - potatoai_network
+      - localtest_public
+    ports:
+      - "127.0.0.1:9000:8333"
+      - "127.0.0.1:9001:8888"
+
+  # One-shot: create the buckets.
+  #   potatoai-localtest  app uploads; anonymous READ allowed (list/write denied)
+  #   localtest-backups   backup drill target; private. "backupwriter" may only
+  #                       Write (put) there, mirroring the prod put-only IAM user.
+  # Identities live in seaweedfs/s3.json.
+  s3-init:
+    image: chrislusf/seaweedfs:3.97
+    container_name: potatoai_s3_init
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for i in $$(seq 1 90); do
+          list=$$(echo "s3.bucket.list" | weed shell -master=seaweedfs:9333 -filer=seaweedfs:8888 2>/dev/null)
+          if echo "$$list" | grep -q "potatoai-localtest" && echo "$$list" | grep -q "localtest-backups"; then
+            echo "buckets potatoai-localtest, localtest-backups ready"; exit 0
+          fi
+          for b in potatoai-localtest localtest-backups; do
+            echo "$$list" | grep -q "$$b" || echo "s3.bucket.create -name $$b" | weed shell -master=seaweedfs:9333 -filer=seaweedfs:8888 >/dev/null 2>&1
+          done
+          sleep 2
+        done
+        echo "bucket creation timed out"; exit 1
+    networks:
+      - potatoai_network
+    depends_on:
+      - seaweedfs
+
+networks:
+  # Same compose key the base file uses, but a DIFFERENT real network, so the dev
+  # stack's normal docker_potatoai_network is never modified.
+  potatoai_network:
+    name: potatoai_localtest_internal
+    internal: true
+  localtest_public:
+    name: potatoai_localtest_public
+    driver: bridge
+
+volumes:
+  seaweedfs_data:
+    name: potatoai_localtest_seaweedfs_data
