@@ -27,6 +27,12 @@ Markers (put them anywhere in the LAST user message):
   [fake:type=<label>] Auto-routing classifier answers <label>
   [fake:image]        force an image (data: URL PNG) reply
   [fake:classifier-error]  both classifiers get HTTP 500 (main reply is unaffected)
+  [fake:title-error]  the chat-title call (GenerateChatTitle) gets HTTP 500
+  [fake:title-slow]   the chat-title call takes 20 s (past its timeout)
+
+The chat-title call (system prompt starting TITLE_PREFIX) answers
+"Fake Title <first 3 words of the first user message>". Chat records carry `system`
+(the first 4,000 characters of the system prompt).
 
 Error/slow/long markers apply only to the MAIN completion, never to the
 classifiers, so a [fake:429] test does not put the Auto classifier into its
@@ -58,6 +64,8 @@ MARKER_RE = re.compile(r"\[fake:([a-z0-9_=\-]+)\]", re.IGNORECASE)
 
 FRESHNESS_PREFIX = "You decide if a chat message needs live/recent web information"
 QTYPE_PREFIX = "Classify the user's message into exactly one of these 8 types:"
+# GenerateChatTitle::SYSTEM_PROMPT (replica F030). Answered with a short, deterministic title.
+TITLE_PREFIX = "You write short titles for chat conversations."
 QTYPE_LABELS = (
     "coding", "general", "reasoning_math", "creative_writing",
     "vision_image", "document_analysis", "translation", "summarization",
@@ -246,8 +254,23 @@ def respond_json_mode(body, messages, marks):
     return json.dumps(from_schema(schema))
 
 
+def detect_title(body, messages):
+    return system_text(messages).startswith(TITLE_PREFIX)
+
+
+def respond_title(body, messages, marks):
+    """'Fake Title <first 3 words of the first user turn>'. [fake:title-error] -> HTTP 500
+    is handled in chat(); [fake:title-slow] sleeps 20 s (past the job's timeout)."""
+    text = last_user_text(messages)
+    first = text.split("User: ", 1)[1] if "User: " in text else text
+    first = first.split("\n", 1)[0]
+    words = [w for w in re.split(r"[^A-Za-z0-9]+", strip_markers(first)) if w][:3]
+    return "Fake Title " + " ".join(words or ["Chat"])
+
+
 # (name, detector, responder). First match wins. Add new non-stream callers here.
 CLASSIFIERS = [
+    ("title", detect_title, respond_title),
     ("freshness_classifier", detect_freshness, respond_freshness),
     ("qtype_classifier", detect_qtype, respond_qtype),
     ("json_mode", detect_json_mode, respond_json_mode),
@@ -357,6 +380,13 @@ class Handler(BaseHTTPRequestHandler):
         if not stream:
             for name, detect, respond in CLASSIFIERS:
                 if detect(body, messages):
+                    if name == "title":
+                        tmarks = markers_in(prompt)
+                        if "title-error" in tmarks:
+                            record({"path": path, "model": model, "stream": False, "mode": name, "marker": "title-error", "status": 500})
+                            return self._json(500, {"error": {"message": "fake title error", "code": 500}})
+                        if "title-slow" in tmarks:
+                            time.sleep(20)
                     if name.endswith("_classifier") and "classifier-error" in marks:
                         record({"path": path, "model": model, "stream": False, "mode": name, "marker": marker, "status": 500})
                         return self._json(500, {"error": {"message": "fake classifier error", "code": 500}})
@@ -382,7 +412,9 @@ class Handler(BaseHTTPRequestHandler):
             tokens, delay = [w + " " for w in reply_text(model, prompt).split(" ")], 0.02
         tokens[-1] = tokens[-1].rstrip(" ")
 
-        record({"path": path, "model": model, "stream": stream, "mode": "chat", "marker": marker, "status": 200})
+        # `system` lets tests check what reached the provider (e.g. custom instructions, F035).
+        record({"path": path, "model": model, "stream": stream, "mode": "chat", "marker": marker, "status": 200,
+                "system": system_text(messages)[:4000]})
 
         if not stream:
             content = "".join(tokens)

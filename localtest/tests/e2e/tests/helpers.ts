@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { expect, type Page, type APIRequestContext } from '@playwright/test';
-import { API_URL, FAKEAI_URL } from '../guard';
+import { API_URL, FAKEAI_URL, MAILHOG_URL } from '../guard';
 
 export const PASSWORD = 'Admin@321';
 const AUTH_DIR = path.resolve(__dirname, '../.auth');
@@ -91,4 +91,34 @@ export async function sendAndWait(page: Page, text: string, echo: RegExp): Promi
   await send(page, text);
   await expect(page.locator('[data-message-role="assistant"]', { hasText: echo })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0);
+}
+
+/**
+ * A brand-new, verified account (50 free credits) with its own 100 messages/hour budget,
+ * so message-heavy specs don't eat tester@'s. Registers through the API from a random
+ * client IP, follows the verification link from Mailhog, and returns the session the
+ * verify endpoint hands back. Adds one e2e-* user per call.
+ */
+export async function freshVerifiedSession(request: APIRequestContext, prefix = 'e2e-p2'): Promise<Session & { email: string }> {
+  const email = uniqueEmail(prefix);
+  await registerViaApi(request, email);
+
+  let key: string | undefined;
+  await expect.poll(async () => {
+    const res = await request.get(`${MAILHOG_URL}/api/v2/search?kind=to&query=${encodeURIComponent(email)}`);
+    if (!res.ok()) return undefined;
+    const body = await res.json() as { items: Array<{ Content: { Body: string } }> };
+    // Quoted-printable: undo soft line breaks and "=3D" before looking for the key.
+    const text = (body.items[0]?.Content.Body ?? '').replace(/=\r?\n/g, '').replace(/=3D/g, '=');
+    key = text.match(/verify\?key=([A-Za-z0-9._%-]+)/)?.[1];
+    return key;
+  }, { timeout: 20_000, message: `verification email for ${email}` }).toBeTruthy();
+
+  const res = await request.post(`${API_URL}/api/auth/users/verify`, {
+    headers: { Accept: 'application/json' },
+    data: { key },
+  });
+  expect(res.status(), await res.text()).toBe(200);
+  const body = await res.json() as { access_token: string; user: unknown };
+  return { token: body.access_token, user: body.user, email };
 }

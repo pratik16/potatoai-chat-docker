@@ -164,7 +164,7 @@ services:
     # A long-lived PHP process: it holds code in memory regardless of opcache, so a
     # deploy has to `php artisan queue:restart`. The worker then exits and
     # `restart: unless-stopped` brings it back on the new code.
-    command: php artisan queue:work --sleep=3 --tries=3 --max-time=3600
+    command: php artisan queue:work --queue=light,default --sleep=3 --tries=3 --max-time=3600
     networks:
       - potatoai_network
     depends_on:

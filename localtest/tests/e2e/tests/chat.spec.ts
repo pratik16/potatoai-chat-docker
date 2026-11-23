@@ -70,8 +70,8 @@ test.describe('chat', () => {
     // may POST /__reset to it at any time.
     expect((await fakeChatCallsSince(request, t0, 'slow')).length).toBe(1);
 
-    // After a Stop the transcript is refetched once the server has saved the partial
-    // reply (useChat ABORT_SETTLE_MS), not straight away.
+    // Stop asks the server to stop (POST /chats/{id}/stop, replica phase 2) and the stream
+    // ends with its own `done`, after which the transcript is refetched.
     // Wait for the transcript load that carries the saved reply (the chat's first load can
     // still be in flight when Stop is pressed, and early refetches may predate the save).
     let stopAt = Number.POSITIVE_INFINITY;
@@ -87,6 +87,9 @@ test.describe('chat', () => {
 
     // Nothing more streams in after Stop (let the post-stop transcript refetch settle first).
     await settled;
+    // The first reply (stopped included) gets an automatic title a few seconds later
+    // (replica F030): let it land, so only the transcript is compared below.
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^Fake Title count slowly/, { timeout: 20_000 });
     await page.waitForLoadState('networkidle');
     const before = await page.locator('main').innerText();
     await page.waitForTimeout(3_000);

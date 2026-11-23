@@ -127,6 +127,12 @@ Put a marker anywhere in your chat message:
 | `[fake:code]` / `[fake:math]` / `[fake:type=translation]` | the Auto-routing classifier answers `coding` / `reasoning_math` / the given label (default `general`) |
 | `[fake:image]` | forces an image reply (a 64x64 PNG data URL). Models containing `riverflow` or `image` get one automatically |
 | `[fake:classifier-error]` | both classifiers return 500. The main reply is unaffected |
+| `[fake:title-error]` / `[fake:title-slow]` | the automatic chat-title call (Phase 2, F030) returns 500 / takes 20 s. The reply is unaffected |
+
+The chat-title call (`GenerateChatTitle`, system prompt starting "You write short titles for chat conversations.")
+always answers `Fake Title <first 3 words of the first message>`, recorded with `mode: "title"`.
+Chat records in `/__calls` also carry `system`, the first 4,000 characters of the system prompt
+(used to check custom instructions reach the provider).
 
 Error, slow and long markers apply only to the **main** completion, never to the
 classifiers. Classifier prompts embed earlier turns, so only markers in the *current*
@@ -137,7 +143,7 @@ that satisfies the schema. New non-stream callers go in the `CLASSIFIERS` hook l
 For automated tests: `POST http://127.0.0.1:8090/__reset`, run the flow, then
 `GET /__calls`, which lists `{path, model, stream, mode, marker, status}` per request.
 `mode` is one of `chat`, `freshness_classifier`, `qtype_classifier`, `json_mode`,
-`image` or `serper`.
+`title`, `image` or `serper`.
 
 ## Not covered / limits
 

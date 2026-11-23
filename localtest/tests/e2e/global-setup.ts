@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { API_URL, runGuard } from './guard';
@@ -26,6 +27,12 @@ async function saveSession(email: string): Promise<void> {
 
 export default async function globalSetup(): Promise<void> {
   await runGuard();
+
+  // Reset the seeded accounts (idempotent). The localtest scheduler's nightly
+  // credits:daily-grant gives broke@ 50 credits at 00:15 UTC, which breaks the
+  // out-of-credits specs; the seed puts broke@ back to 0 and tester@ to 1000.
+  // seed.php refuses to run outside APP_ENV=localtest (scripts/guard.php).
+  execFileSync('docker', ['exec', 'potatoai_app', 'php', '/localtest/scripts/seed.php'], { stdio: 'pipe' });
 
   fs.mkdirSync(AUTH_DIR, { recursive: true });
   await saveSession('tester@localtest.dev');
