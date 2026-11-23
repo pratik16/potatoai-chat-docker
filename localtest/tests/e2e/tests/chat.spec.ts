@@ -70,11 +70,23 @@ test.describe('chat', () => {
     // may POST /__reset to it at any time.
     expect((await fakeChatCallsSince(request, t0, 'slow')).length).toBe(1);
 
+    // After a Stop the transcript is refetched once the server has saved the partial
+    // reply (useChat ABORT_SETTLE_MS), not straight away.
+    // Wait for the transcript load that carries the saved reply (the chat's first load can
+    // still be in flight when Stop is pressed, and early refetches may predate the save).
+    let stopAt = Number.POSITIVE_INFINITY;
+    const settled = page.waitForResponse(async (r) => r.request().method() === 'GET'
+      && /\/api\/chats\/[0-9a-f]{24}(\?|$)/.test(r.url()) && Date.now() > stopAt
+      && (await r.json().catch(() => null))?.messages?.at(-1)?.role === 'assistant', { timeout: 20_000 });
+    stopAt = Date.now();
     await stop.click();
     await expect(stop).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible();
+    // The partial reply stays on screen after Stop.
+    await expect(page.locator('[data-message-role="assistant"]', { hasText: /tick\s*\d+/ })).toBeVisible();
 
     // Nothing more streams in after Stop (let the post-stop transcript refetch settle first).
+    await settled;
     await page.waitForLoadState('networkidle');
     const before = await page.locator('main').innerText();
     await page.waitForTimeout(3_000);

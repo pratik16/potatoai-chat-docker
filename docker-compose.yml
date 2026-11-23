@@ -26,6 +26,9 @@ services:
     volumes:
       - ../backend:/var/www/backend
       - vendor_data:/var/www/backend/vendor
+      # Same FPM pools as production (A04): chat pool :9000, admin pool :9001.
+      # nginx/backend.conf routes /admin, /livewire, /filament to :9001.
+      - ./php/fpm-pools.conf:/usr/local/etc/php-fpm.d/zz-pools.conf:ro
     environment:
       - PHP_MEMORY_LIMIT=512M
       - PHP_MAX_EXECUTION_TIME=300

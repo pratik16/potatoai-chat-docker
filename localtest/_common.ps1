@@ -162,15 +162,18 @@ function Invoke-Guard {
 function Assert-FpmEnv {
     # The guard runs on the CLI. This proves a real PHP-FPM worker (what nginx uses)
     # also resolves config('app.env') === 'localtest', via a raw FastCGI request.
-    Write-Step 'PHP-FPM sees APP_ENV=localtest (FastCGI probe)'
+    # Both pools (A04, docker/php/fpm-pools.conf): 9000 = chat/API, 9001 = admin panel.
+    Write-Step 'PHP-FPM sees APP_ENV=localtest (FastCGI probe, both pools)'
     $scripts = Join-Path $script:LtDir 'scripts'
-    $json = & docker run --rm --network potatoai_localtest_internal -v "${scripts}:/p:ro" python:3.12-alpine `
-        python /p/fcgi_probe.py app 9000 /localtest/scripts/fpm-env.php
-    try { $r = $json | ConvertFrom-Json } catch { $r = $null }
-    if ($null -eq $r -or $r.config_app_env -ne 'localtest' -or $r.db -ne 'potatoai_localtest' -or -not $r.openrouter_base_url_is_fakeai) {
-        Stop-Lt "PHP-FPM is not running with the localtest config (got: $json)"
+    foreach ($port in @(9000, 9001)) {
+        $json = & docker run --rm --network potatoai_localtest_internal -v "${scripts}:/p:ro" python:3.12-alpine `
+            python /p/fcgi_probe.py app $port /localtest/scripts/fpm-env.php
+        try { $r = $json | ConvertFrom-Json } catch { $r = $null }
+        if ($null -eq $r -or $r.config_app_env -ne 'localtest' -or $r.db -ne 'potatoai_localtest' -or -not $r.openrouter_base_url_is_fakeai) {
+            Stop-Lt "PHP-FPM pool on :$port is not running with the localtest config (got: $json)"
+        }
+        Write-Ok ":$port sapi=$($r.sapi) config('app.env')=$($r.config_app_env) db=$($r.db)"
     }
-    Write-Ok "sapi=$($r.sapi) config('app.env')=$($r.config_app_env) db=$($r.db)"
 }
 
 function Invoke-Psql([string]$sql) {

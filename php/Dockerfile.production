@@ -41,6 +41,9 @@ RUN pecl install mongodb redis \
 
 COPY --from=composer:latest /usr/bin/composer /usr/bin/composer
 COPY docker/php/php.production.ini /usr/local/etc/php/conf.d/production.ini
+# A04 pool layout (chat :9000, admin :9001). Compose also bind-mounts this file over the
+# copy, so a pool edit needs only a recreate; the COPY keeps the image self-contained.
+COPY docker/php/fpm-pools.conf /usr/local/etc/php-fpm.d/zz-pools.conf
 
 COPY backend/composer.json backend/composer.lock ./
 RUN composer install --no-dev --prefer-dist --no-interaction --no-progress --optimize-autoloader --no-scripts

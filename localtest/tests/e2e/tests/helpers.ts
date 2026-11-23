@@ -70,3 +70,25 @@ export async function fakeChatCallsSince(request: APIRequestContext, sinceMs: nu
   const calls = (await res.json()) as FakeCall[];
   return calls.filter((c) => c.mode === 'chat' && c.ts * 1000 >= sinceMs && (marker === undefined || c.marker === marker));
 }
+
+/**
+ * Like useSession, but only seeds localStorage when it is empty, so what the app
+ * itself writes there (a settings change, say) survives page.goto() and reload.
+ */
+export async function useSessionOnce(page: Page, session: Session): Promise<void> {
+  await page.addInitScript((s) => {
+    if (!window.localStorage.getItem('auth')) window.localStorage.setItem('auth', JSON.stringify(s));
+  }, session);
+}
+
+/** Bearer headers for direct API calls as a saved session. */
+export function authHeaders(session: Session): Record<string, string> {
+  return { Authorization: `Bearer ${session.token}`, Accept: 'application/json' };
+}
+
+/** Sends `text` and waits for the fake AI's echo of it to finish streaming. */
+export async function sendAndWait(page: Page, text: string, echo: RegExp): Promise<void> {
+  await send(page, text);
+  await expect(page.locator('[data-message-role="assistant"]', { hasText: echo })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0);
+}

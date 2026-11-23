@@ -291,9 +291,12 @@ body = as_json(text)
 check("A11 unverified chat send -> 403 EMAIL_NOT_VERIFIED as plain JSON, before any SSE",
       s == 403 and json_ct(h) and code_of(body) == "EMAIL_NOT_VERIFIED",
       f"status={s} ct={h.get('content-type')} body={text[:120]}")
-s, h, text = raw("POST", "/images", unv_token, json.dumps({"prompt": "a potato"}).encode(),
-                 {"Content-Type": "application/json"})
-check("A11 unverified POST /images -> 403 EMAIL_NOT_VERIFIED",
+# Was "unverified POST /images -> 403": that route was removed in Phase 1 (A06), so the
+# same gate is checked on the other paid chat route, the regenerate PATCH. `verified` runs
+# before the controller, so the message id does not have to exist.
+s, h, text = raw("PATCH", f"/chats/{unv_chat}/messages/000000000000000000000000", unv_token,
+                 json.dumps({"content": "regenerate"}).encode(), {"Content-Type": "application/json"})
+check("A11 unverified regenerate PATCH -> 403 EMAIL_NOT_VERIFIED",
       s == 403 and code_of(as_json(text)) == "EMAIL_NOT_VERIFIED", f"status={s} body={text[:120]}")
 
 # Seeded unverified@ (cannot log in, so mint a token the way an old app build would hold one).
@@ -425,27 +428,40 @@ else:
           and [r["type"] for r in rows] == ["deduction", "refund"],
           f"status={st.get('status')} balance={balance_of(tok)} ledger={[(r['type'], r['amount_decimal']) for r in rows]}")
 
-# Standalone edit that succeeds (fakeai): charged exactly once, never again by the job.
+# These two used POST /image-edit and POST /images, removed in Phase 1 (A06). The billing
+# they protect lives in CreditReservation + ProcessImageGeneration, which the in-chat edit
+# still uses, so they now reserve and dispatch exactly as MessageController's edit branch
+# does (reserve first, then queue the job) and assert the same outcome.
+def queue_image(uid, slug, kind, prompt, with_image):
+    img = f"'image_base64'=>'{base64.b64encode(png()).decode()}','mime_type'=>'image/png'," if with_image else ""
+    return php(f"$u=App\\Models\\User::find({uid});$m=App\\Models\\AiModel::where('slug','{slug}')->first();"
+               "$cost=app(App\\Services\\Media\\ImageModelResolver::class)->costFor($m);"
+               f"$a=App\\Models\\Asset::create(['user_id'=>(string)$u->mongoId(),'prompt'=>'{prompt}',"
+               f"'status'=>'queued','provider'=>$m->provider,'type'=>'{kind}']);"
+               f"$ok=app(App\\Services\\CreditReservation::class)->reserve($u,$a,$cost,'{kind}',"
+               "['asset_id'=>(string)$a->_id,'provider'=>$m->provider]);"
+               f"App\\Jobs\\ProcessImageGeneration::dispatch((string)$a->_id,$u->id,'',$m->provider,"
+               f"[{img}'prompt'=>'{prompt}','model'=>$m->router_model_id,'cost'=>$cost]);"
+               "echo '@@'.json_encode(['id'=>(string)$a->_id,'reserved'=>$ok,'cost'=>$cost]);")
+
+
+# Edit that succeeds (fakeai): charged exactly once, never again by the job.
 tok, uid = fresh_user(100)
-s, b = call("POST", "/image-edit", tok, body={"prompt": "[fake:image] make it blue",
-                                               "image_base64": base64.b64encode(png()).decode(),
-                                               "model": "localtest-or-edit"})
-aid = b.get("id") if isinstance(b, dict) else None
-st = wait_asset(tok, aid) if aid else {}
-rows = for_asset(ledger(uid), aid)
-check("A12 standalone /image-edit succeeds and is charged exactly once (20)",
-      s == 201 and st.get("status") == "done" and balance_of(tok) == 80
+q = queue_image(uid, "localtest-or-edit", "image_edit", "[fake:image] make it blue", True)
+st = wait_asset(tok, q["id"])
+rows = for_asset(ledger(uid), q["id"])
+check("A12 queued edit (in-chat path) succeeds and is charged exactly once (20)",
+      q["reserved"] and st.get("status") == "done" and balance_of(tok) == 80
       and [(r["type"], float(r["amount_decimal"])) for r in rows] == [("deduction", -20.0)],
-      f"status={s} asset={st.get('status')} balance={balance_of(tok)} ledger={rows}")
+      f"{q} asset={st.get('status')} balance={balance_of(tok)} ledger={rows}")
 
 # Riverflow via OpenRouter (handleOpenRouter) used to be delivered and never billed.
-s, b = call("POST", "/images", tok, body={"prompt": "[fake:image] a potato", "model": "riverflow-v2-fast"})
-aid = b.get("id") if isinstance(b, dict) else None
-st = wait_asset(tok, aid) if aid else {}
-rows = for_asset(ledger(uid), aid)
-check("A12 Riverflow generation (handleOpenRouter) is billed once (10)",
-      s == 201 and st.get("status") == "done" and balance_of(tok) == 70 and len(rows) == 1,
-      f"status={s} asset={st.get('status')} balance={balance_of(tok)} ledger={rows}")
+q = queue_image(uid, "riverflow-v2-fast", "image", "[fake:image] a potato", False)
+st = wait_asset(tok, q["id"])
+rows = for_asset(ledger(uid), q["id"])
+check("A12 Riverflow generation (handleOpenRouter job) is billed once (10)",
+      q["reserved"] and st.get("status") == "done" and balance_of(tok) == 70 and len(rows) == 1,
+      f"{q} asset={st.get('status')} balance={balance_of(tok)} ledger={rows}")
 
 # Concurrency: balance covers one edit, four fire at once. Exactly one may be charged.
 tok, uid = fresh_user(int(cost * 1.5))
@@ -455,17 +471,39 @@ gate = threading.Barrier(4)
 
 def fire(chat_id):
     gate.wait()
-    return send_message(tok, chat_id, "make the background blue", with_image=True)[0]
+    s, h, text = send_message(tok, chat_id, "make the background blue", with_image=True)
+    return s, code_of(as_json(text))
 
 
+start_balance = balance_of(tok)
+seen = len(ledger(uid))
 with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-    codes = sorted(pool.map(fire, chats))
+    outcomes = list(pool.map(fire, chats))
+codes = sorted(s for s, _ in outcomes)
 mid = balance_of(tok)
-deductions = [r for r in ledger(uid) if r["type"] == "deduction"]
-check("A12 4 concurrent edits on a 1-edit balance: one 200, three 402",
-      codes == [200, 402, 402, 402], f"codes={codes}")
-check("A12 concurrent edits never overdraw (one deduction, balance >= 0)",
-      len(deductions) == 1 and mid is not None and mid >= 0, f"deductions={len(deductions)} balance={mid}")
+rows = [r for r in ledger(uid)[seen:] if r["type"] in ("deduction", "refund")]
+deductions = [r for r in rows if r["type"] == "deduction"]
+refunds = [r for r in rows if r["type"] == "refund"]
+# Replay the ledger in order: the balance must never go below zero at any point.
+running, lowest = start_balance or 0.0, start_balance or 0.0
+for r in rows:
+    running += float(r["amount_decimal"])
+    lowest = min(lowest, running)
+net = sum(float(r["amount_decimal"]) for r in rows)
+# Phase 1 (A04) caps one user at 2 open streams, so of 4 simultaneous sends some can be
+# refused with 429 STREAM_LIMIT before they reach the credit reservation. An edit can also
+# fail fast in localtest (Gemini unreachable) and be refunded before a later request takes
+# the lock; that request then legitimately succeeds. So: every extra 200 must follow a
+# refund, and the billing invariant is "never below zero, net charge <= one edit".
+losers = [(s, c) for s, c in outcomes if s != 200]
+check("A12 4 concurrent edits on a 1-edit balance: extra successes only after a refund; losers 402 or 429 STREAM_LIMIT",
+      1 <= codes.count(200) <= 1 + len(refunds) and len(losers) >= 1
+      and all(s == 402 or (s == 429 and c == "STREAM_LIMIT") for s, c in losers),
+      f"outcomes={sorted(outcomes, key=str)} refunds={len(refunds)}")
+check("A12 concurrent edits never overdraw (ledger replay never below 0, net charge <= one edit)",
+      mid is not None and mid >= 0 and lowest >= 0 and -net <= cost + 1e-6
+      and len(deductions) - len(refunds) <= 1,
+      f"deductions={len(deductions)} refunds={len(refunds)} lowest={lowest} net={net} balance={mid}")
 
 
 # ---------------------------------------------------------------------------
