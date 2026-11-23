@@ -143,7 +143,7 @@ workstation file over the server's.
 cd ~/potatoaihub/docker
 mkdir -p ~/a04-backup
 cp docker-compose.prod.yml nginx/backend.prod.conf ~/a04-backup/     # exact pre-A04 server copies, for rollback
-git stash push -m "server-local edits before A04"   # the edge edits (and any other local edits)
+git stash push -m "server-local compose edits before A04" -- docker-compose.prod.yml   # only the compose file; the live Caddyfile edit stays on disk (A04 does not touch it)
 git pull --ff-only origin master
 git stash pop                                       # 3-way merge of the server edits back on top
 git status --short                                  # docker-compose.prod.yml shows M again (your edge edits)
