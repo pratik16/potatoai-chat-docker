@@ -94,10 +94,14 @@ services:
       - mongodb_config:/data/configdb
     networks:
       - potatoai_network
+    # init: reaps healthcheck mongosh processes orphaned onto mongod (PID 1), which otherwise
+    # pile up as zombies until the pids limit is hit. See docker-compose.prod.yml.
+    init: true
     healthcheck:
       test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
-      interval: 10s
-      timeout: 5s
+      interval: 30s
+      timeout: 20s
+      start_period: 30s
       retries: 5
 
   # Redis 7 (Queue, Cache, Sessions)

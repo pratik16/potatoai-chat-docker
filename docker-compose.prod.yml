@@ -122,11 +122,17 @@ services:
       - ${DATA_PATH:-../data}/mongodb/configdb:/data/configdb
     networks:
       - potatoai_network
+    # init: mongod is PID 1 and never reaps children. A healthcheck mongosh that outlives its
+    # timeout is orphaned onto mongod and stays a zombie holding a pids slot; on prod that filled
+    # the 4520 cgroup limit in 5 days (2026-11-29). tini as PID 1 reaps them. mongosh is a full
+    # Node runtime, so it also runs less often, with room to start on a memory-tight box.
+    init: true
     healthcheck:
       test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
-      interval: 10s
-      timeout: 5s
-      retries: 10
+      interval: 30s
+      timeout: 20s
+      start_period: 30s
+      retries: 5
 
   redis:
     image: redis:7-alpine
