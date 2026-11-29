@@ -73,10 +73,14 @@ QTYPE_LABELS = (
 
 _calls = []
 _calls_lock = threading.Lock()
+# The `provider` routing object of the chat request being handled on this thread, copied
+# onto every record (Phase 3 §6: tests assert data_collection "deny" reached the provider).
+_req = threading.local()
 
 
 def record(entry):
     entry["ts"] = time.time()
+    entry.setdefault("provider", getattr(_req, "provider", None))
     with _calls_lock:
         _calls.append(entry)
         if len(_calls) > MAX_CALLS:
@@ -368,6 +372,7 @@ class Handler(BaseHTTPRequestHandler):
     # Chat completions
     def chat(self, path):
         body = self._body()
+        _req.provider = body.get("provider") if isinstance(body.get("provider"), dict) else None
         messages = body.get("messages") or []
         model = str(body.get("model") or "fake/model")
         stream = bool(body.get("stream"))

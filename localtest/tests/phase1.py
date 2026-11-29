@@ -531,8 +531,15 @@ s, b = call("DELETE", "/user", tok, body={"confirmation": "DELETE", "password": 
 check("A06 DELETE /api/user with a wrong password -> 422, account kept",
       s == 422 and php(f"echo '@@'.json_encode(App\\Models\\User::find({uid}) !== null);") is True, f"got {s}")
 s, b = call("DELETE", "/user", tok, body={"confirmation": "DELETE", "password": PASSWORD})
-check("A06 account deletion still works through DELETE /api/user -> 200", s == 200, f"got {s} {b}")
-gone = php(f"echo '@@'.json_encode(App\\Models\\User::find({uid}) === null);")
+# Phase 3 (contract phase3.md §2): deletion is now 202 ACCOUNT_DELETION_STARTED and runs as a queued job.
+check("A06 account deletion still works through DELETE /api/user -> 202 ACCOUNT_DELETION_STARTED",
+      s == 202 and code_of(b) == "ACCOUNT_DELETION_STARTED", f"got {s} {b}")
+gone = None
+for _ in range(45):
+    gone = php(f"echo '@@'.json_encode(App\\Models\\User::find({uid}) === null);")
+    if gone is True:
+        break
+    time.sleep(2)
 s, _ = call("POST", "/auth/login", body={"email": email, "password": PASSWORD}, ip=rand_ip())
 check("A06 the deleted account is gone and cannot log in", gone is True and s == 401, f"gone={gone} login={s}")
 
