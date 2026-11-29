@@ -29,6 +29,14 @@ Markers (put them anywhere in the LAST user message):
   [fake:classifier-error]  both classifiers get HTTP 500 (main reply is unaffected)
   [fake:title-error]  the chat-title call (GenerateChatTitle) gets HTTP 500
   [fake:title-slow]   the chat-title call takes 20 s (past its timeout)
+  [fake:summary-error] anywhere in a chat: the continue-summary call (Phase 4 §4) gets HTTP 500
+  [fake:memory-error] the memory-extraction call (Phase 4 §5) gets HTTP 500
+
+Continue-summary calls (system prompt starting SUMMARY_PREFIX) answer
+"Fake summary of N messages. First: <5 words>. Last: <5 words>." (mode "summary").
+Memory-extraction calls (MEMORY_PREFIX, JSON mode) answer {"facts": [...]}: every sentence
+of the current user message starting "My", "I am", "I'm", "I prefer", "I like", "I love",
+"I live", "I work", "I have", "I use" or "Call me", at most 3 (mode "memory").
 
 The chat-title call (system prompt starting TITLE_PREFIX) answers
 "Fake Title <first 3 words of the first user message>". Chat records carry `system`
@@ -66,6 +74,10 @@ FRESHNESS_PREFIX = "You decide if a chat message needs live/recent web informati
 QTYPE_PREFIX = "Classify the user's message into exactly one of these 8 types:"
 # GenerateChatTitle::SYSTEM_PROMPT (replica F030). Answered with a short, deterministic title.
 TITLE_PREFIX = "You write short titles for chat conversations."
+# ChatSummaryService::SYSTEM_PROMPT (replica G03, Phase 4 §4).
+SUMMARY_PREFIX = "You summarise a chat conversation so it can be continued in a new chat."
+# ExtractMemories::SYSTEM_PROMPT (replica F011, Phase 4 §5).
+MEMORY_PREFIX = "You extract durable facts about the user"
 QTYPE_LABELS = (
     "coding", "general", "reasoning_math", "creative_writing",
     "vision_image", "document_analysis", "translation", "summarization",
@@ -272,9 +284,48 @@ def respond_title(body, messages, marks):
     return "Fake Title " + " ".join(words or ["Chat"])
 
 
+def detect_summary(body, messages):
+    return system_text(messages).startswith(SUMMARY_PREFIX)
+
+
+def respond_summary(body, messages, marks):
+    """'Fake summary of N messages. First: <5 words>. Last: <5 words>.' from the transcript."""
+    text = last_user_text(messages)
+    lines = [l for l in text.split("\n") if re.match(r"^(User|Assistant|Summary of an earlier part): ", l)]
+
+    def words(line):
+        return " ".join(strip_markers(line.split(": ", 1)[1]).split()[:5]) if line else ""
+    first = next((l for l in lines if l.startswith("User: ")), lines[0] if lines else "")
+    return f"Fake summary of {len(lines)} messages. First: {words(first)}. Last: {words(lines[-1] if lines else '')}."
+
+
+def detect_memory(body, messages):
+    return system_text(messages).startswith(MEMORY_PREFIX)
+
+
+MEMORY_SENTENCE = re.compile(r"^(my|i am|i'm|i prefer|i like|i love|i live|i work|i have|i use|call me)\b", re.IGNORECASE)
+
+
+def respond_memory(body, messages, marks):
+    """{"facts": [...]}: each sentence of the CURRENT user message that starts like a personal
+    fact ("My ...", "I am ...", "I prefer ..."), at most 3. Anything else: no facts."""
+    text = last_user_text(messages)
+    if "User message:\n" in text:
+        text = text.split("User message:\n", 1)[1]
+    text = strip_markers(text)
+    facts = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        sentence = sentence.strip()
+        if sentence and MEMORY_SENTENCE.match(sentence):
+            facts.append(sentence.rstrip(".!"))
+    return json.dumps({"facts": facts[:3]})
+
+
 # (name, detector, responder). First match wins. Add new non-stream callers here.
 CLASSIFIERS = [
     ("title", detect_title, respond_title),
+    ("summary", detect_summary, respond_summary),
+    ("memory", detect_memory, respond_memory),
     ("freshness_classifier", detect_freshness, respond_freshness),
     ("qtype_classifier", detect_qtype, respond_qtype),
     ("json_mode", detect_json_mode, respond_json_mode),
@@ -392,6 +443,9 @@ class Handler(BaseHTTPRequestHandler):
                             return self._json(500, {"error": {"message": "fake title error", "code": 500}})
                         if "title-slow" in tmarks:
                             time.sleep(20)
+                    if name in ("summary", "memory") and f"{name}-error" in markers_in(last_user_text(messages)):
+                        record({"path": path, "model": model, "stream": False, "mode": name, "marker": f"{name}-error", "status": 500})
+                        return self._json(500, {"error": {"message": f"fake {name} error", "code": 500}})
                     if name.endswith("_classifier") and "classifier-error" in marks:
                         record({"path": path, "model": model, "stream": False, "mode": name, "marker": marker, "status": 500})
                         return self._json(500, {"error": {"message": "fake classifier error", "code": 500}})

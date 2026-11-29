@@ -4,7 +4,7 @@
  *   docker exec potatoai_app php /localtest/scripts/seed.php
  *
  * - Framework/reference seeders, only where their tables are still empty
- *   (SubscriptionPlanSeeder and PricingSeeder are plain inserts, not upserts).
+ *   (PricingSeeder is a plain insert, not an upsert; subscription plans are gone since Phase 4 §8).
  * - Three test users, password Admin@321 hashed through Eloquent (the User model's
  *   'hashed' cast), credits reset to a known balance on every run.
  * - At least one active text model.
@@ -35,9 +35,6 @@ $seed = function (string $class) {
     }
     echo "seeded {$class}\n";
 };
-if (DB::table('subscription_plans')->count() === 0) {
-    $seed('Database\\Seeders\\SubscriptionPlanSeeder');
-}
 if (DB::table('pricing')->count() === 0) {
     $seed('Database\\Seeders\\PricingSeeder');
 }

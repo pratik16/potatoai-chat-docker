@@ -470,7 +470,8 @@ test.describe('cost hint (F024, G02, U04)', () => {
     // So does an attachment, sent as mime + size only.
     const third = page.waitForResponse((r) => isEstimate(r.request()) && Array.isArray(r.request().postDataJSON()?.attachments));
     await attachPng(page);
-    expect((await third).request().postDataJSON().attachments).toEqual([{ mime: 'image/png', size: PNG.length }]);
+    // Phase 4 §3: estimate attachments are typed as well ({type, size_bytes} beside mime/size).
+    expect((await third).request().postDataJSON().attachments).toEqual([{ mime: 'image/png', size: PNG.length, type: 'image', size_bytes: PNG.length }]);
 
     // Nothing typed or attached: no estimate, the usual disclaimer.
     await page.getByRole('button', { name: 'Remove pixel.png' }).click();

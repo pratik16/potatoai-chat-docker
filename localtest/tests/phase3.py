@@ -648,19 +648,21 @@ if want("s2"):
     check("a token that slipped through: 403 ACCOUNT_DELETED", s == 403 and code_of(b) == "ACCOUNT_DELETED", f"{s} {b}")
     s, b = login(emailC, password="wrong-wrong")
     check("a wrong password on such an account still says INVALID_CREDENTIALS (no enumeration)", s == 401 and code_of(b) == "INVALID_CREDENTIALS")
-    php(f"App\\Models\\User::whereKey({uidC})->update(['stripe_customer_id'=>'cus_p3{RUN}','stripe_subscription_id'=>'sub_p3{RUN}']);echo '@@1';")
+    # Phase 4 §8 (updated, not deleted): the subscription columns and the cancel step are
+    # gone. The Stripe customer is Cashier's users.stripe_id; deleting it is the only call.
+    php(f"App\\Models\\User::whereKey({uidC})->update(['stripe_id'=>'cus_p3{RUN}']);echo '@@1';")
     out = kernel("stripe-delete", uidC)
-    check("Stripe (faked): subscription cancelled and customer deleted, then the user row goes",
-          out.get("calls") == [["cancel", f"cus_p3{RUN}", f"sub_p3{RUN}"], ["delete_customer", f"cus_p3{RUN}"]] and out.get("user_left") is False, str(out))
+    check("Stripe (faked): the customer is deleted, then the user row goes",
+          out.get("calls") == [["delete_customer", f"cus_p3{RUN}"]] and out.get("user_left") is False, str(out))
     tokD, uidD, emailD = fresh_user(prefix="p3d")
-    php(f"App\\Models\\User::whereKey({uidD})->update(['stripe_customer_id'=>'cus_d{RUN}','stripe_subscription_id'=>'sub_d{RUN}']);echo '@@1';")
+    php(f"App\\Models\\User::whereKey({uidD})->update(['stripe_id'=>'cus_d{RUN}']);echo '@@1';")
     s, b = call("DELETE", "/user", tokD, body={"confirmation": "DELETE", "password": PASSWORD})
     goneD = wait_until(lambda: php(f"echo '@@'.json_encode(!App\\Models\\User::whereKey({uidD})->exists());"), timeout=90, step=2)
     log_tail = subprocess.run(["docker", "exec", "potatoai_app", "sh", "-c",
-                               f"grep -h 'Stripe not configured' storage/logs/*.log | grep '\"user_id\":{uidD}' | tail -2"],
+                               f"grep -h 'Stripe not configured' storage/logs/*.log | grep 'cus_d{RUN}' | tail -2"],
                               capture_output=True, text=True).stdout
     check("without STRIPE_SECRET (localtest) the real closer skips and logs, and the deletion still completes",
-          s == 202 and goneD is True and "cancel subscriptions" in log_tail, f"{s} gone={goneD} log={log_tail[:200]}")
+          s == 202 and goneD is True and "delete customer" in log_tail, f"{s} gone={goneD} log={log_tail[:200]}")
 
 
 # ---------------------------------------------------------------------------

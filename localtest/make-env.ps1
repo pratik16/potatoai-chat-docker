@@ -70,7 +70,9 @@ $overrides = [ordered]@{
     # Billing / captcha / OAuth secrets off
     'STRIPE_KEY'                       = ''
     'STRIPE_SECRET'                    = ''
-    'STRIPE_WEBHOOK_SECRET'            = ''
+    # Phase 4: a localtest-only signing secret, so phase4.py can post signed webhooks.
+    # Not a Stripe key: Stripe never sees it, and STRIPE_SECRET stays empty.
+    'STRIPE_WEBHOOK_SECRET'            = 'whsec_localtest_phase4_only'
     'RECAPTCHA_ENABLED'                = 'false'
     'RECAPTCHA_SECRET'                 = ''
     'GITHUB_CLIENT_SECRET'             = ''

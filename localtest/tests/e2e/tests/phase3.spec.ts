@@ -557,9 +557,11 @@ test.describe('delete account (A15)', () => {
 
     // Every token is gone at once, and sign-in is refused with the code.
     expect((await request.get(`${API_URL}/api/user/settings`, { headers: authHeaders(s) })).status()).toBe(401);
+    // 403 ACCOUNT_DELETED while the deletion job is queued; once it has run (it is quick
+    // since phase 4 dropped the Stripe subscription step) the account no longer exists.
     const login = await apiLogin(request, s.email);
-    expect(login.status()).toBe(403);
-    expect((await login.json()).code).toBe('ACCOUNT_DELETED');
+    const { code } = await login.json();
+    expect([[403, 'ACCOUNT_DELETED'], [401, 'INVALID_CREDENTIALS']]).toContainEqual([login.status(), code]);
   });
 
   test('without 2FA: a wrong password is shown on the field; a stale 2FA read asks for the code (stubbed 422)', async ({ page, request }) => {

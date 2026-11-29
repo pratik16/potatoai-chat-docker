@@ -373,7 +373,10 @@ test.describe('A03: AI preferences that do something', () => {
     for (const name of ['Lightweight model for images', 'Show token count', 'Math rendering']) {
       await expect(page.getByRole('switch', { name })).toHaveCount(1);
     }
-    for (const gone of [/Memory/, /Extended thinking/, /Mermaid|Diagram rendering/, /^Streaming$/]) {
+    // Phase 4 (F011): memory is real now, with its own Settings > Memory section (and nav
+    // entry), so here only its old do-nothing switch must be gone.
+    await expect(page.getByRole('switch', { name: /Memory/ })).toHaveCount(0);
+    for (const gone of [/Extended thinking/, /Mermaid|Diagram rendering/, /^Streaming$/]) {
       await expect(page.getByText(gone)).toHaveCount(0);
     }
   });

@@ -11,7 +11,8 @@
  *         github, github mobile callback, POST verify, GET verify.
  *   php /localtest/tests/phase3_kernel.php stripe-delete <user_id>
  *       → runs DeleteUserAccount for the user with a fake Stripe closer and reports
- *         what it was asked to do.
+ *         what it was asked to do. (Phase 4 §8: no subscription-cancel step any more;
+ *         deleting the customer is the only Stripe call.)
  */
 
 require '/localtest/scripts/bootstrap.php';
@@ -113,11 +114,6 @@ if ($scenario === 'signin') {
 if ($scenario === 'stripe-delete') {
     $fake = new class implements App\Services\Billing\StripeAccountCloser {
         public array $calls = [];
-
-        public function cancelSubscriptions(User $user): void
-        {
-            $this->calls[] = ['cancel', $user->stripe_customer_id, $user->stripe_subscription_id];
-        }
 
         public function deleteCustomer(string $customerId): void
         {
