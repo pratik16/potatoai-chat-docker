@@ -392,7 +392,7 @@ test.describe('A03: AI preferences that do something', () => {
     await openAiSettings(page);
     await setSwitch(page, 'Show token count', true);
     await page.goto(chatUrl);
-    await expect(assistant(page).first().getByTestId('token-count')).toHaveText(/^\d+ tokens$/);
+    await expect(assistant(page).first().getByTestId('token-count')).toHaveText(/^\d+ tokens · (<1 credit|\d+ credits?)$/);
 
     await openAiSettings(page);
     await setSwitch(page, 'Show token count', false);
