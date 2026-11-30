@@ -321,7 +321,8 @@ test.describe('keyboard shortcuts (U05)', () => {
       (document.activeElement as HTMLElement | null)?.blur();
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, isComposing: true, bubbles: true }));
     });
-    await expect(search).not.toBeFocused();
+    // Phase 6: the closed drawer is hidden from the accessibility tree, so find the input by its label.
+    await expect(page.locator('input[aria-label="Search chats and messages"]')).not.toBeFocused();
 
     await page.keyboard.press('Control+Shift+O');
     await expect(page).toHaveURL(/\/chat\/new$/);

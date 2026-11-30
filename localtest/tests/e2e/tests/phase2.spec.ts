@@ -442,13 +442,14 @@ test.describe('cost hint (F024, G02, U04)', () => {
     const hint = page.getByTestId('cost-hint');
     await expect(hint).toBeVisible();
     if (est.is_range && est.credits_max > est.credits_min) {
-      await expect(page.getByTestId('cost-hint-cost')).toHaveText(/^[\d.]+–[\d.]+ credits$/);
+      await expect(page.getByTestId('cost-hint-cost')).toHaveText(/^About [\d.]+–[\d.]+ credits$/);
     } else {
       await expect(page.getByTestId('cost-hint-cost')).toHaveText(/^Up to about [\d.]+ credits?$/);
     }
     await expect(page.getByTestId('cost-hint-short')).toHaveCount(est.affordable === false ? 1 : 0);
-    // The pill and the hint read the same balance, from the same number.
-    const balance = Math.round(est.balance).toString();
+    // The sidebar's credits row and the hint read the same balance, from the same number
+    // (Phase 6: both group thousands, "1,000").
+    const balance = Math.round(est.balance).toLocaleString('en-US');
     await expect(page.getByTestId('cost-hint-balance')).toHaveText(`${balance} credits left`);
     await expect(page.getByText(`${balance} credits`, { exact: true })).toBeVisible();
     if (est.free_topup) {
@@ -477,7 +478,7 @@ test.describe('cost hint (F024, G02, U04)', () => {
     await page.getByRole('button', { name: 'Remove pixel.png' }).click();
     await page.locator('textarea').fill('');
     await expect(hint).toHaveCount(0);
-    await expect(page.getByText('PotatoChat can make mistakes. Verify important information.')).toBeVisible();
+    await expect(page.getByText('Replies can be wrong. Double-check anything important.')).toBeVisible();
   });
 
   test('stays quiet on a real 429 and on an error: the last estimate stays, no toast', async ({ page, request }) => {
