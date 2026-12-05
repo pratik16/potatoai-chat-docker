@@ -9,6 +9,7 @@ OPENROUTER_BASE_URL=http://fakeai:8090/api/v1 and SERPER_BASE_URL=http://fakeai:
 Endpoints
   POST /api/v1/chat/completions   chat (stream + non-stream), classifiers, JSON mode, images
   POST /serper/search             Serper-shaped organic results
+  POST /api/v1/embeddings         deterministic 1536-dim bag-of-words vectors (RAG index/query)
   GET  /__calls                   JSON list of requests received (for tests)
   POST /__reset                   clear that list
   GET  /__health                  liveness
@@ -50,7 +51,9 @@ Hooks: see CLASSIFIERS (list of (name, detector, responder)) and is_image_reques
 below. Add a new detector there when backend-php introduces a new non-stream call.
 """
 
+import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -401,7 +404,32 @@ class Handler(BaseHTTPRequestHandler):
             return self.chat(path)
         if path == "/serper/search":
             return self.serper(path)
+        if path in ("/api/v1/embeddings", "/v1/embeddings", "/embeddings"):
+            return self.embeddings(path)
         return self._json(404, {"error": {"message": "not found", "code": 404}})
+
+    # Embeddings: hashed bag of words, L2-normalised, so cosine similarity follows word
+    # overlap. Deterministic across restarts (md5, not Python's salted hash()).
+    def embeddings(self, path):
+        body = self._body()
+        inputs = body.get("input", [])
+        if isinstance(inputs, str):
+            inputs = [inputs]
+        dims = 1536
+        data = []
+        for i, text in enumerate(inputs):
+            vec = [0.0] * dims
+            for word in re.findall(r"[^\W_]{2,}", str(text).lower()):
+                h = int(hashlib.md5(word.encode("utf-8")).hexdigest(), 16)
+                vec[h % dims] += 1.0 if (h >> 20) & 1 else -1.0
+            norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+            if norm == 1.0 and not any(vec):
+                vec[0] = 1.0
+            data.append({"object": "embedding", "index": i, "embedding": [round(v / norm, 6) for v in vec]})
+        tokens = sum(estimate_tokens(str(t)) for t in inputs)
+        record({"path": path, "model": body.get("model"), "stream": False, "mode": "embeddings", "marker": None, "inputs": len(inputs), "status": 200})
+        return self._json(200, {"object": "list", "data": data, "model": body.get("model"),
+                                "usage": {"prompt_tokens": tokens, "total_tokens": tokens}})
 
     # Serper
     def serper(self, path):

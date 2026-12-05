@@ -86,8 +86,15 @@ services:
     depends_on:
       - app
 
+  # Postgres 16 + pgvector, built FROM the same postgres:16-alpine (musl) the data dir was
+  # initialised with — see postgres/Dockerfile. Changing this image recreates postgres on
+  # the next `up -d` of ANY service that depends on it (app, queue, ...), so roll it out
+  # with the dedicated procedure (README.production.md, "pgvector rollout"), not as a side
+  # effect of a deploy.
   postgres:
-    image: postgres:16-alpine
+    build:
+      context: ./postgres
+    image: potatoaihub-postgres:16-alpine-pgvector0.8.7
     container_name: potatoai_postgres
     restart: unless-stopped
     environment:

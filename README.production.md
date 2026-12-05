@@ -209,6 +209,101 @@ docker exec potatoai_mongodb mongodump --quiet --archive=/tmp/m.gz --gzip && \
   docker exec potatoai_mongodb rm -f /tmp/m.gz
 ```
 
+## Postgres image: pgvector rollout (one-time, ~1 min DB downtime)
+
+`postgres` now builds `potatoaihub-postgres:16-alpine-pgvector0.8.7` from `postgres/Dockerfile`,
+which is `FROM postgres:16-alpine` plus pgvector compiled from source. **It is deliberately not
+`pgvector/pgvector:pg16`.** That image is Debian/glibc. Our cluster was initialised on musl, and musl
+reports no collation version (`datcollversion` is null), so Postgres could not warn that every text
+btree index had quietly stopped matching its table. It would also chown `pgdata` from uid 70 to 999.
+
+**Ordering rules:**
+
+- This must be live **before** the backend deploy that runs the RAG migration
+  (`CREATE EXTENSION vector`). Otherwise `migrate --force` fails with "extension is not available".
+- Pulling this docker commit **arms** the change. Afterwards, any `up -d app …` (the backend deploy's
+  step 2c, or a hand deploy) recreates `postgres` as a dependency, with no backup taken first.
+  So pull it only as step 3 below, and finish the procedure in the same session.
+- `postgres/Dockerfile` resolves `FROM postgres:16-alpine` to the copy already on the box.
+  **Never add `--pull`.** Step 4 checks that the result matches the running Postgres minor version
+  and Alpine release.
+
+```bash
+cd ~/potatoaihub/docker
+C="docker compose --env-file .env.production -f docker-compose.prod.yml"
+PGU=potatoai        # POSTGRES_USER; the snapshot only reads, prints counts and hashes
+STAMP=$(date +%F)
+
+# 1. Baseline, before touching anything (old image; script fed from the current checkout via stdin)
+docker inspect potatoai_postgres --format '{{.Config.Image}} {{.Image}}'
+docker exec potatoai_postgres sh -c 'postgres --version; cat /etc/alpine-release; id -u postgres'
+git fetch origin && git show origin/master:postgres/snapshot.sql \
+  | docker exec -i potatoai_postgres psql -U $PGU -d potatoai_db -q -v ON_ERROR_STOP=1 > ~/pgvec-before-$STAMP.txt
+cat ~/pgvec-before-$STAMP.txt     # collation | users | tables | amcheck_btree_ok — all must succeed
+# Laravel's DB user must be a superuser: vector.control is NOT `trusted`, so a plain role cannot
+# CREATE EXTENSION. If su is false, run the CREATE EXTENSION as $PGU before the backend migration.
+$C exec -T app php artisan tinker --execute 'echo json_encode(DB::selectOne("select current_user u, rolsuper su from pg_roles where rolname = current_user")), PHP_EOL;'
+
+# 2. Backups: a fresh encrypted S3 set + a local plaintext dump for a fast restore
+~/potatoaihub/docker/backup/backup.sh; echo "exit=$?"          # must be 0; note the BACKUP_ID
+docker exec potatoai_postgres pg_dumpall -U $PGU > ~/pg-pre-pgvector-$STAMP.sql && chmod 600 ~/pg-pre-pgvector-$STAMP.sql
+ls -la ~/pg-pre-pgvector-$STAMP.sql                             # non-trivial size
+
+# 3. Pull the docker repo (this arms the change; see above)
+git pull --ff-only origin master
+git log -1 --format='%h %s' -- postgres/Dockerfile
+
+# 4. Build. No downtime; needs outbound https to github.com. NO --pull.
+$C build postgres
+docker run --rm --entrypoint sh potatoaihub-postgres:16-alpine-pgvector0.8.7 \
+  -c 'postgres --version; cat /etc/alpine-release; id -u postgres; ls /usr/local/lib/postgresql/vector.so'
+#    Must print the same version / release / uid 70 as step 1. A different 16.x minor is still
+#    on-disk compatible, but then stop and decide deliberately instead of carrying on.
+
+# 5. Window: stop, take a cold copy (seconds; ~64M), guard, recreate ONLY postgres
+$C stop postgres
+docker run --rm -v ~/potatoaihub/data:/d alpine sh -c \
+  "cp -a /d/postgres /d/postgres.pre-pgvector-$STAMP && test -f /d/postgres/pgdata/PG_VERSION && du -sh /d/postgres /d/postgres.pre-pgvector-$STAMP"
+#    GUARD: PG_VERSION must exist. If it does not, STOP — starting now would init an EMPTY DB.
+$C up -d --no-deps postgres
+until [ "$(docker inspect -f '{{.State.Health.Status}}' potatoai_postgres)" = healthy ]; do sleep 2; done
+docker logs potatoai_postgres 2>&1 | tail -6
+#    Must contain "Database directory appears to contain a database; Skipping initialization".
+#    Any initdb output ("creating subdirectories", "fixing permissions") = empty DB: ROLLBACK C now.
+
+# 6. Verify
+docker exec -i potatoai_postgres psql -U $PGU -d potatoai_db -q -v ON_ERROR_STOP=1 < postgres/snapshot.sql \
+  | diff ~/pgvec-before-$STAMP.txt - && echo IDENTICAL                    # must print IDENTICAL
+docker exec -i potatoai_postgres psql -U $PGU -d potatoai_db -q < postgres/vector-probe.sql
+#    expect extversion 0.8.7, an "Index Scan using _rag_probe_embedding_idx", and a final 0
+#    (the probe rolls back; the backend migration still owns CREATE EXTENSION)
+$C exec -T app php artisan queue:restart       # long-lived workers drop their old DB connection
+$C exec -T app php artisan tinker --execute 'echo DB::table("users")->count(), PHP_EOL;'
+curl -sS -o /dev/null -w '%{http_code}\n' https://www.potatoaihub.com/   # 200; then log in once
+$C logs --since 5m postgres app queue | grep -iE 'error|fatal' | head
+
+# 7. Only now deploy the backend commit carrying the RAG migration (its own procedure).
+```
+
+**Rollback**
+
+- **A. Before the RAG migration has run** (no `vector` objects in the DB). The old and new images
+  are the same Postgres binary, so the data directory is valid for both. Revert the `image:`/`build:`
+  lines in `docker-compose.prod.yml` to `image: postgres:16-alpine`, then
+  `$C up -d --no-deps postgres` and re-run the step 6 snapshot diff.
+- **B. After the migration has run.** The old image has no `vector.so`. Postgres would start, but every
+  query touching a vector column fails, and so does autovacuum on the HNSW index. Prefer fixing
+  forward. If you must go back, first run `php artisan migrate:rollback --step=1` (via `app`; its
+  `down()` must drop the table and extension), then do A.
+- **C. Empty or damaged DB after step 5.** Stop and restore the cold copy, keeping the failed
+  directory for inspection:
+  `$C stop postgres && docker run --rm -v ~/potatoaihub/data:/d alpine sh -c "mv /d/postgres /d/postgres.failed-$STAMP && cp -a /d/postgres.pre-pgvector-$STAMP /d/postgres"`,
+  then do A. If the copy is also bad, use `~/pg-pre-pgvector-$STAMP.sql`, or the step 2 S3 set via
+  `backup/restore.sh`.
+- **Cleanup after a week of normal running:** remove `data/postgres.pre-pgvector-*` with the same
+  helper-container trick (it is uid 70, mode 700), and remove `~/pg-pre-pgvector-*.sql` and
+  `~/pgvec-before-*.txt`.
+
 ## EC2 Commands
 
 From `~/potatoaihub/docker` on the server:
